@@ -11,7 +11,7 @@ pack/extract — так же, как `import av` внутри функций med
 
 import io
 import tempfile
-from contextlib import closing
+from contextlib import ExitStack, closing
 from fractions import Fraction
 from itertools import islice
 from pathlib import Path
@@ -53,7 +53,7 @@ class LFVSNVideoEngine(StegoEngine):
     def pack(
         self,
         container,
-        secret: Secret,
+        secret: Secret | list[Secret],
         output,
         *,
         num_video: int = 1,
@@ -69,38 +69,44 @@ class LFVSNVideoEngine(StegoEngine):
         dev = resolve_device(device)  # проверит torch/устройство до тяжёлого импорта runner
         from stego.engines.lfvsn import runner
 
+        secrets = list(secret) if isinstance(secret, (list, tuple)) else [secret]
+        if len(secrets) > 1:
+            # Многовидео-режим: сеть LF-VSN прячет num_video роликов в один контейнер.
+            if num_video == 1:
+                num_video = len(secrets)
+            elif num_video != len(secrets):
+                raise ContainerError(
+                    f"число секретов ({len(secrets)}) не совпадает с num_video ({num_video})"
+                )
         info = video.probe(container)
         fps = Fraction(info.fps).limit_denominator(1_000_000)
-        if not self._is_video(secret):
-            # Одно изображение достаточно встроить в один кадр. Остальной ролик
-            # остаётся сжатым, а RGB-кадр с секретом хранится отдельной дорожкой.
-            if progress:
-                progress(0, 1)
-            with (
-                closing(video.iter_frames(container)) as cover,
-                closing(self._iter_secret_frames(secret, (info.width, info.height))) as source,
-                closing(
-                    runner.iter_hide(
-                        islice(cover, 2),
-                        islice(source, 2),
-                        device=dev,
-                        num_video=num_video,
-                        weights_path=weights_path,
-                    )
-                ) as stego,
-            ):
+        with ExitStack() as stack:
+            cover = stack.enter_context(closing(video.iter_frames(container)))
+            sources = [
+                stack.enter_context(closing(self._iter_secret_frames(s, (info.width, info.height))))
+                for s in secrets
+            ]
+            if all(not self._is_video(s) for s in secrets):
+                # Изображения встраиваются в один кадр. Остальной ролик остаётся сжатым,
+                # а RGB-кадр с секретом хранится отдельной дорожкой.
+                if progress:
+                    progress(0, 1)
+                stego = runner.iter_hide(
+                    islice(cover, 2),
+                    [islice(source, 2) for source in sources],
+                    device=dev,
+                    num_video=num_video,
+                    weights_path=weights_path,
+                )
                 frame = next(stego)
-            video.write_stego_container(container, output, (frame,), fps, method="lfvsn-image")
-            if progress:
-                progress(1, 1)
-            return
-        with (
-            closing(video.iter_frames(container)) as cover,
-            closing(self._iter_secret_frames(secret, (info.width, info.height))) as source,
-        ):
+                stego.close()
+                video.write_stego_container(container, output, (frame,), fps, method="lfvsn-image")
+                if progress:
+                    progress(1, 1)
+                return
             stego = runner.iter_hide(
                 cover,
-                islice(source, info.frames),
+                [islice(source, info.frames) for source in sources],
                 num_video=num_video,
                 device=dev,
                 weights_path=weights_path,
@@ -118,7 +124,9 @@ class LFVSNVideoEngine(StegoEngine):
         weights_path=None,
         progress=None,
         **_,
-    ) -> Secret:
+    ) -> Secret | list[Secret]:
+        """Извлекает секрет. При num_video > 1 возвращает список из num_video секретов
+        (ролики — mp4 для просмотра, изображения — PNG), по одному на каждый спрятанный."""
         from stego.engines.lfvsn.device import resolve_device
 
         dev = resolve_device(device)  # проверит torch/устройство до тяжёлого импорта runner
@@ -144,11 +152,32 @@ class LFVSNVideoEngine(StegoEngine):
 
                 with closing(frames) as images:
                     frame = next(images)
-                buffer = io.BytesIO()
-                Image.fromarray(frame).save(buffer, format="PNG")
-                return Secret(
-                    buffer.getvalue(), filename="recovered_secret.png", media_type="image/png"
-                )
+                recovered = frame if num_video > 1 else [frame]
+                secrets = []
+                for i, img in enumerate(recovered):
+                    buffer = io.BytesIO()
+                    Image.fromarray(img).save(buffer, format="PNG")
+                    name = (
+                        f"recovered_secret_{i + 1}.png"
+                        if len(recovered) > 1
+                        else "recovered_secret.png"
+                    )
+                    secrets.append(Secret(buffer.getvalue(), filename=name, media_type="image/png"))
+                return secrets[0] if num_video == 1 else secrets
+            if num_video > 1:
+                # N роликов пишутся параллельно, по кадру из каждого выхода сети.
+                paths = [Path(tmp) / f"recovered_secret_{i + 1}.mp4" for i in range(num_video)]
+                writers = [video.FrameWriter(p, fps, lossless=False) for p in paths]
+                try:
+                    for group in frames:
+                        for writer, img in zip(writers, group, strict=False):
+                            writer.write(img)
+                finally:
+                    for writer in writers:
+                        writer.close()
+                return [
+                    Secret(p.read_bytes(), filename=p.name, media_type="video/mp4") for p in paths
+                ]
             out = Path(tmp) / "recovered_secret.mp4"
             video.write_viewable(out, frames, fps)
             data = out.read_bytes()

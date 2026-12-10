@@ -50,12 +50,17 @@ class PackResult:
 
 @dataclass(frozen=True)
 class ExtractResult:
-    """Результат извлечения секрета + базовые метрики."""
+    """Результат извлечения секрета + базовые метрики.
+
+    `secret` — сам секрет, либо (для движков, умеющих несколько секретов, напр. LF-VSN
+    с num_video>1) zip-архив со всеми восстановленными файлами; сами они лежат в `secrets`.
+    """
 
     secret: "Secret"
     elapsed_s: float
     stego_size_bytes: int
     device: str | None
+    secrets: "list[Secret]" = field(default_factory=list)
 
 
 @dataclass(frozen=True)

@@ -14,11 +14,13 @@ def capacity(container: str | Path, method: str = DEFAULT_ENGINE, **params) -> C
 
 def pack(
     container: str | Path,
-    secret: Secret | str | bytes | Path,
+    secret: Secret | str | bytes | Path | list,
     output: str | Path,
     method: str = DEFAULT_ENGINE,
     **params,
 ) -> PackResult:
+    """`secret` — один секрет (Secret/путь/bytes/текст) или список секретов
+    (LF-VSN прячет несколько видео в один контейнер, num_video = число секретов)."""
     return Steganographer(method).pack(container, secret, output, **params)
 
 
@@ -28,4 +30,6 @@ def extract(
     method: str = DEFAULT_ENGINE,
     **params,
 ) -> ExtractResult:
+    """Извлекает секрет; если движок вернул несколько (LF-VSN, num_video>1), в результате
+    `result.secret` — zip-архив со всеми файлами, а сами они — в `result.secrets`."""
     return Steganographer(method).extract(container, output_dir, **params)

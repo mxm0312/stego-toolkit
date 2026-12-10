@@ -45,6 +45,14 @@ def _save_upload(upload, workdir: Path) -> Path:
     return path
 
 
+_VIDEO_SUFFIXES = {".mp4", ".m4v", ".mov", ".mkv", ".avi", ".webm"}
+
+
+def _is_video_upload(upload) -> bool:
+    mime = getattr(upload, "type", "") or ""
+    return mime.startswith("video/") or Path(upload.name).suffix.lower() in _VIDEO_SUFFIXES
+
+
 @st.cache_resource
 def _gpu_status() -> dict:
     try:
@@ -67,7 +75,10 @@ METHOD_HELP = {
         "Прячет любой файл, в том числе видео, в младших битах пикселей. "
         "Секрет восстанавливается байт в байт."
     ),
-    "lfvsn": ("Прячет видео или изображение в видео нейросетью. Восстановление приблизительное."),
+    "lfvsn": (
+        "Прячет видео или изображение в видео нейросетью — можно загрузить несколько "
+        "роликов, все они спрячутся в один контейнер. Восстановление приблизительное."
+    ),
     "steganogan": (
         "Прячет файл или сообщение в изображение нейросетью. Использует коррекцию ошибок "
         "и повторы — надёжнее короткий секрет в крупной картинке."
@@ -149,6 +160,16 @@ if method == "lsb":
         )
 elif method == "lfvsn":
     params["num_video"] = 1
+    if mode.startswith("Извлечь"):
+        params["num_video"] = st.number_input(
+            "Число скрытых роликов",
+            1,
+            7,
+            1,
+            help="Сколько видео было спрятано при упаковке. Для N>1 нужны веса "
+            "lfvsn_{N}video.pth (см. stego/engines/lfvsn/weights/README.md)",
+        )
+        st.caption("Значение должно совпадать с числом роликов, спрятанных при упаковке.")
 elif method == "steganogan":
     params["architecture"] = st.selectbox(
         "Архитектура",
@@ -216,18 +237,35 @@ def _show_extract_metrics(result) -> None:
 def _run(workdir: Path) -> None:
     if mode == "Упаковать секрет":
         container_up = st.file_uploader(cfg["pack_label"], type=cfg["in_types"])
-        secret_file = st.file_uploader(
-            "Секрет (видео или изображение)" if method == "lfvsn" else "Секрет (любой файл)"
-        )
+        if method == "lfvsn":
+            secret_uploads = (
+                st.file_uploader(
+                    "Секреты (видео или изображения)",
+                    accept_multiple_files=True,
+                    help="Загрузите несколько файлов — LF-VSN спрячет их все в один контейнер. "
+                    "Для N роликов нужны веса lfvsn_{N}video.pth",
+                )
+                or []
+            )
+        else:
+            single = st.file_uploader("Секрет (любой файл)")
+            secret_uploads = [single] if single else []
+        if method == "lfvsn":
+            # Число роликов = число загруженных файлов (иначе сеть не согласована).
+            params["num_video"] = max(1, len(secret_uploads))
+        secret_file = secret_uploads[0] if secret_uploads else None
         lfvsn_image = (
             method == "lfvsn"
-            and secret_file is not None
-            and not (
-                secret_file.type.startswith("video/")
-                or Path(secret_file.name).suffix.lower()
-                in {".mp4", ".m4v", ".mov", ".mkv", ".avi", ".webm"}
-            )
+            and secret_uploads
+            and all(not _is_video_upload(f) for f in secret_uploads)
         )
+        if method == "lfvsn" and len(secret_uploads) > 1:
+            st.caption(
+                f"Спрячем **{len(secret_uploads)}** ролика(ов) в один контейнер "
+                "(веса lfvsn_"
+                f"{len(secret_uploads)}"
+                "video.pth). При извлечении получите столько же файлов."
+            )
         output_suffix = ".mp4" if lfvsn_image else cfg["suffix"]
         output_mime = "video/mp4" if lfvsn_image else cfg["mime"]
         if lfvsn_image:
@@ -280,16 +318,19 @@ def _run(workdir: Path) -> None:
             except StegoError as e:
                 st.error(f"Не удалось прочитать контейнер: {e}")
 
-        if container_up and secret_file and st.button("Упаковать", type="primary"):
+        if container_up and secret_uploads and st.button("Упаковать", type="primary"):
             container = _save_upload(container_up, workdir / "container")
-            secret_path = _save_upload(secret_file, workdir / "secret")
+            secrets = [
+                Secret.from_file(_save_upload(f, workdir / "secret")) for f in secret_uploads
+            ]
+            secret_arg = secrets if len(secrets) > 1 else secrets[0]
             output = workdir / f"{Path(container_up.name).stem}_stego{output_suffix}"
             try:
                 if kind == "image":
                     with st.spinner("Упаковка…"):
                         result = pack(
                             container,
-                            Secret.from_file(secret_path),
+                            secret_arg,
                             output,
                             method=method,
                             **params,
@@ -303,7 +344,7 @@ def _run(workdir: Path) -> None:
                     bar = st.progress(0, text="Упаковка…")
                     result = pack(
                         container,
-                        Secret.from_file(secret_path),
+                        secret_arg,
                         output,
                         method=method,
                         progress=_progress_cb(bar, "Упаковка"),
@@ -349,13 +390,26 @@ def _run(workdir: Path) -> None:
                     )
                     bar.empty()
                 secret = result.secret
-                st.success(f"Извлечено: **{secret.filename}** ({_fmt(secret.size)})")
+                if result.secrets:
+                    st.success(f"Извлечено файлов: **{len(result.secrets)}**")
+                else:
+                    st.success(f"Извлечено: **{secret.filename}** ({_fmt(secret.size)})")
                 st.download_button(
                     "Скачать секрет",
                     secret.data,
                     file_name=secret.filename or "secret.bin",
                     mime=secret.media_type,
                 )
+                if result.secrets:  # каждый ролик отдельной кнопкой
+                    with st.expander("Извлечённые файлы по отдельности"):
+                        for item in result.secrets:
+                            st.download_button(
+                                item.filename or "secret.bin",
+                                item.data,
+                                file_name=item.filename or "secret.bin",
+                                mime=item.media_type,
+                                key=f"dl_{item.filename}",
+                            )
                 _show_extract_metrics(result)
             except PayloadError as e:
                 st.error(f"В контейнере нет корректной нагрузки: {e}")

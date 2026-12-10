@@ -18,9 +18,12 @@ class StegoEngine(ABC):
         """Сколько байт секрета вмещает контейнер при данных параметрах."""
 
     @abstractmethod
-    def pack(self, container: str | Path, secret: Secret, output: str | Path, **params) -> None:
-        """Спрятать `secret` в `container`, записать stego-контейнер в `output`."""
+    def pack(
+        self, container: str | Path, secret: Secret | list[Secret], output: str | Path, **params
+    ) -> None:
+        """Спрятать `secret` (или список секретов — для движков с поддержкой, напр. LF-VSN)
+        в `container`, записать stego-контейнер в `output`."""
 
     @abstractmethod
-    def extract(self, container: str | Path, **params) -> Secret:
-        """Достать секрет из stego-контейнера."""
+    def extract(self, container: str | Path, **params) -> Secret | list[Secret]:
+        """Достать секрет из stego-контейнера (движок может вернуть список секретов)."""

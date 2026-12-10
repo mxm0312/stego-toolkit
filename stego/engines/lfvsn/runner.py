@@ -84,28 +84,31 @@ def _report(progress, done: int, total: int) -> None:
 
 def hide(
     cover: np.ndarray,
-    secret: np.ndarray,
+    secret: np.ndarray | list[np.ndarray],
     *,
     num_video: int = 1,
     device="cpu",
     weights_path=None,
     progress=None,
-) -> np.ndarray:
-    """Прячет `secret` в `cover`. Обе последовательности (N, H, W, 3) uint8, одной геометрии.
+):
+    """Прячет `secret` в `cover`. Последовательности (N, H, W, 3) uint8, одной геометрии.
 
-    Возвращает stego-видео той же длины N — по одному кадру на каждый кадр секрета.
-    `progress(done, total)` — опциональный колбэк прогресса по кадрам.
+    `secret` — один ролик или список из `num_video` роликов (сеть LF-VSN умеет прятать
+    несколько видео сразу). Возвращает stego-видео длины N — по одному кадру на каждый
+    кадр секрета. `progress(done, total)` — опциональный колбэк прогресса по кадрам.
     """
+    secrets = secret if isinstance(secret, (list, tuple)) else [secret]
+    n = min(len(cover), min(len(s) for s in secrets))
     return np.stack(
         list(
             iter_hide(
-                cover[: min(len(cover), len(secret))],
-                secret[: min(len(cover), len(secret))],
+                cover[:n],
+                [s[:n] for s in secrets],
                 num_video=num_video,
                 device=device,
                 weights_path=weights_path,
                 progress=progress,
-                total=min(len(cover), len(secret)),
+                total=n,
             )
         )
     )
@@ -134,20 +137,30 @@ def iter_hide(
     progress=None,
     total=0,
 ):
-    """Потоковый инференс: модель загружается один раз, кадры выдаются по одному."""
+    """Потоковый инференс: модель загружается один раз, кадры выдаются по одному.
+
+    `secret` — итератор кадров одного секрета или список из `num_video` таких итераторов
+    (многовидео-режим LF-VSN: каждый кадр — свой секрет, все прячутся в один stego-кадр).
+    """
     net = _load_net(num_video, device, weights_path)
+    multi = isinstance(secret, (list, tuple))
+    streams = [_groups(s) for s in secret] if multi else [_groups(secret)]
+    if multi and len(streams) != num_video:
+        raise ContainerError(
+            f"число секретов ({len(streams)}) не совпадает с num_video ({num_video})"
+        )
     _report(progress, 0, total)
     with torch.no_grad():
-        for i, (host_group, sec_group) in enumerate(
-            zip(_groups(cover), _groups(secret), strict=False)
-        ):
-            host_group, sec_group = _even_crop(host_group), _even_crop(sec_group)
-            if host_group.shape != sec_group.shape:
-                raise ContainerError("контейнер и секрет должны совпадать по разрешению (H×W)")
+        for i, windows in enumerate(zip(_groups(cover), *streams, strict=False)):
+            host_group = _even_crop(windows[0])
+            sec_groups = [_even_crop(w) for w in windows[1:]]
+            for sec in sec_groups:
+                if sec.shape != host_group.shape:
+                    raise ContainerError("контейнер и секрет должны совпадать по разрешению (H×W)")
             h, w = host_group.shape[1:3]
             host = _group_tensor(host_group, device)
-            sec = _group_tensor(sec_group, device)
-            output, _ = net(x=_dwt(host), x_h=[_dwt(sec)])
+            x_h = [_dwt(_group_tensor(sec, device)) for sec in sec_groups]
+            output, _ = net(x=_dwt(host), x_h=x_h)
             center = _quant(_center(_iwt(output), h, w).clamp(0, 1))
             yield _frames_uint8(center, gop=1)[0]
             _report(progress, i + 1, total)
@@ -160,24 +173,26 @@ def reveal(
     device="cpu",
     weights_path=None,
     progress=None,
-) -> np.ndarray:
+):
     """Восстанавливает секрет из stego-видео (M, H, W, 3) uint8.
 
-    Возвращает (M, H, W, 3) uint8 — по одному кадру секрета на каждый stego-кадр.
-    `progress(done, total)` — опциональный колбэк прогресса по кадрам.
+    Возвращает (M, H, W, 3) uint8 — по одному кадру секрета на каждый stego-кадр;
+    при num_video > 1 — список из `num_video` таких массивов (по одному на каждый
+    спрятанный ролик). `progress(done, total)` — опциональный колбэк прогресса.
     """
-    return np.stack(
-        list(
-            iter_reveal(
-                stego,
-                num_video=num_video,
-                device=device,
-                weights_path=weights_path,
-                progress=progress,
-                total=len(stego),
-            )
+    frames = list(
+        iter_reveal(
+            stego,
+            num_video=num_video,
+            device=device,
+            weights_path=weights_path,
+            progress=progress,
+            total=len(stego),
         )
     )
+    if num_video > 1:
+        return [np.stack([frame[i] for frame in frames]) for i in range(num_video)]
+    return np.stack(frames)
 
 
 def iter_reveal(
@@ -189,7 +204,11 @@ def iter_reveal(
     progress=None,
     total=0,
 ):
-    """Извлечение без накопления распакованных кадров."""
+    """Извлечение без накопления распакованных кадров.
+
+    При num_video=1 выдаёт кадр секрета; при num_video>1 — кортеж из `num_video`
+    кадров (по одному из каждого спрятанного ролика) на каждый stego-кадр.
+    """
     net = _load_net(num_video, device, weights_path)
     _report(progress, 0, total)
     with torch.no_grad():
@@ -202,5 +221,8 @@ def iter_reveal(
             cf = _quant(cf.permute(2, 0, 1).unsqueeze(0) / 255.0)  # (1, 3, H, W)
             y = cf.repeat(1, GOP, 1, 1)  # stego-кадр ×gop → (1, 3*gop, H, W)
             _, out_x_h, _ = net(x=_dwt(y), rev=True)
-            yield _frames_uint8(_center(_iwt(out_x_h[0]), h, w), gop=1)[0]
+            if num_video > 1:
+                yield tuple(_frames_uint8(_center(_iwt(x_h), h, w), gop=1)[0] for x_h in out_x_h)
+            else:
+                yield _frames_uint8(_center(_iwt(out_x_h[0]), h, w), gop=1)[0]
             _report(progress, i + 1, total)

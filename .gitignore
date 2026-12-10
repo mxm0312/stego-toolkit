@@ -222,3 +222,4 @@ stego/engines/lfvsn/weights/*.pth
 
 # SteganoGAN model weights (download manually — see stego/engines/steganogan/weights/README.md)
 stego/engines/steganogan/weights/*.steg
+.uv-cache/

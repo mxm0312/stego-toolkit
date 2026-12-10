@@ -2,17 +2,38 @@
 
 Команды выполняются из корня проекта в Bash. На компьютере должен быть запущен Docker.
 
+## Быстрый старт (4 шага)
+
+1. **Собрать образ** — один раз:
+
+   ```bash
+   docker build -t stego:light .                     # только LSB, без нейросетей
+   docker build -f Dockerfile.cuda -t stego:heavy .  # LF-VSN и SteganoGAN
+   ```
+
+2. **Скачать веса** (для тяжёлого образа) — файлы с Google Drive по ссылкам из
+   [stego/engines/lfvsn/weights/README.md](stego/engines/lfvsn/weights/README.md) и
+   [stego/engines/steganogan/weights/README.md](stego/engines/steganogan/weights/README.md)
+   положить в папки `stego/engines/lfvsn/weights/` и `stego/engines/steganogan/weights/`.
+   Веса в образ не входят — без этого шага нейросети работать не будут.
+
+3. **Запустить интерфейс** и открыть <http://localhost:8502>:
+
+   ```bash
+   docker run --rm --gpus all -p 127.0.0.1:8502:8501 \
+     -e LFVSN_WEIGHTS=/weights/lfvsn \
+     -e STEGANOGAN_WEIGHTS=/weights/steganogan \
+     -v "$PWD/stego/engines/lfvsn/weights:/weights/lfvsn:ro" \
+     -v "$PWD/stego/engines/steganogan/weights:/weights/steganogan:ro" \
+     stego:heavy
+   ```
+
+4. **Или запустить CLI** — примеры ниже в разделах «LSB», «LF-VSN», «SteganoGAN».
+
 | Образ | Методы | Веса |
 | --- | --- | --- |
 | `stego:light` | LSB | Не нужны |
 | `stego:heavy` | LSB, LF-VSN, SteganoGAN | Нужны для нейросетей |
-
-## Сборка
-
-```bash
-docker build -t stego:light .
-docker build -f Dockerfile.cuda -t stego:heavy .
-```
 
 ## Подключение весов
 
@@ -20,13 +41,14 @@ docker build -f Dockerfile.cuda -t stego:heavy .
 По умолчанию примеры ниже используют такие файлы на компьютере:
 
 ```text
-stego/engines/lfvsn/weights/LF-VSN_1video_hiding_250k.pth
+stego/engines/lfvsn/weights/lfvsn_1video.pth   (или LF-VSN_1video_hiding_250k.pth — то же самое)
 stego/engines/steganogan/weights/dense.steg
 stego/engines/steganogan/weights/basic.steg
 ```
 
-Для LF-VSN также подходит имя `lfvsn_1video.pth`. Для SteganoGAN нужен файл выбранной
-архитектуры: `dense.steg` или `basic.steg`.
+Чтобы прятать **несколько видео сразу**, скачайте ещё нужные файлы: `lfvsn_2video.pth`
+(2 ролика), `lfvsn_3video.pth` (3) и так далее — все в ту же папку
+`stego/engines/lfvsn/weights/`. Каждый файл ~30 МБ.
 Ссылки для скачивания: [LF-VSN](stego/engines/lfvsn/weights/README.md),
 [SteganoGAN](stego/engines/steganogan/weights/README.md).
 
@@ -112,6 +134,36 @@ docker run --rm -v "$PWD:/data" \
 для извлечения — на `/data/stego.mp4`. Изображение встраивается один раз в отдельный кадр
 без потерь; основное видео остаётся сжатым и проигрывается в браузере. При извлечении
 получите `recovered/recovered_secret.png`. В UI формат MP4 для фотографии выбирается автоматически.
+
+### LF-VSN: несколько видео в одном видео
+
+Прячем **два** ролика в один контейнер (нужен скачанный `lfvsn_2video.pth`, шаг 2 быстрого
+старта). Перечисляем оба секрета через пробел:
+
+```bash
+docker run --rm -v "$PWD:/data" \
+  -e LFVSN_WEIGHTS=/weights/lfvsn \
+  -v "$PWD/stego/engines/lfvsn/weights:/weights/lfvsn:ro" \
+  stego:heavy stego --method lfvsn --device cpu \
+  pack /data/cover.mp4 /data/secret1.mp4 /data/secret2.mp4 -o /data/stego.mkv
+```
+
+При извлечении **обязательно** укажите, сколько роликов спрятано, через `--num-video 2` —
+в контейнере это число не сохраняется, угадать его нельзя:
+
+```bash
+docker run --rm -v "$PWD:/data" \
+  -e LFVSN_WEIGHTS=/weights/lfvsn \
+  -v "$PWD/stego/engines/lfvsn/weights:/weights/lfvsn:ro" \
+  stego:heavy stego --method lfvsn --device cpu --num-video 2 \
+  extract /data/stego.mkv -o /data/recovered
+```
+
+Результат: `recovered/recovered_secrets.zip` (оба ролика одним архивом) плюс
+`recovered_secret_1.mp4` и `recovered_secret_2.mp4` по отдельности.
+В UI: при упаковке выберите несколько файлов в окне загрузки секретов; при извлечении
+укажите «Число скрытых роликов». Три и больше роликов — по тому же принципу
+(веса `lfvsn_3video.pth` и т.д., `--num-video 3` и т.д., максимум 7).
 
 ### SteganoGAN: файл в изображение
 

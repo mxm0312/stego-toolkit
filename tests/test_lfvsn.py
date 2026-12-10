@@ -89,6 +89,27 @@ def test_build_vsn_forward_reverse_shapes():
         assert iwt(out_x_h[0]).shape == host.shape
 
 
+def test_build_vsn_multi_video_shapes():
+    """Многовидео-режим num_video=2: два секрета на входе, два восстановления на выходе."""
+    from stego.engines.lfvsn.model import DWT, IWT, build_vsn
+
+    dwt, iwt = DWT(), IWT()
+    net = build_vsn(num_video=2).eval()
+    gop = 3
+    host = torch.rand(1, 3 * gop, 16, 16)
+    sec1, sec2 = torch.rand(1, 3 * gop, 16, 16), torch.rand(1, 3 * gop, 16, 16)
+
+    with torch.no_grad():
+        out, _ = net(x=dwt(host), x_h=[dwt(sec1), dwt(sec2)])
+        assert iwt(out).shape == host.shape
+
+        y = torch.rand(1, 3 * gop, 16, 16)
+        _, out_x_h, _ = net(x=dwt(y), rev=True)
+        assert len(out_x_h) == 2
+        for rec in out_x_h:
+            assert iwt(rec).shape == sec1.shape
+
+
 def _write_video(path, frames, fps=10):
     import av
 
@@ -142,6 +163,48 @@ def test_engine_pipeline_end_to_end(tmp_path, monkeypatch, secret_length):
     recovered = tmp_path / "recovered.mp4"
     recovered.write_bytes(result.secret.data)
     assert video.probe(recovered).frames == 6
+
+
+def test_engine_multi_video_round_trip(tmp_path, monkeypatch):
+    """Многовидео-режим: список секретов → сеть num_video=2 → извлечение двух роликов + zip."""
+    import numpy as np
+
+    pytest.importorskip("av")
+
+    from stego import extract, pack
+    from stego.engines.lfvsn.model import build_vsn
+    from stego.media import video
+
+    monkeypatch.setattr(video, "read_frames", lambda *a: pytest.fail("video loaded into memory"))
+
+    weights = tmp_path / "lfvsn_2video.pth"
+    torch.save(build_vsn(num_video=2).state_dict(), weights)
+
+    rng = np.random.default_rng(1)
+    cover = rng.integers(0, 256, (6, 16, 16, 3), dtype=np.uint8)
+    cover_path = tmp_path / "cover.mkv"
+    _write_video(cover_path, cover)
+    secret_paths = []
+    for i in range(2):
+        frames = rng.integers(0, 256, (4, 16, 16, 3), dtype=np.uint8)
+        path = tmp_path / f"secret{i}.mkv"
+        _write_video(path, frames)
+        secret_paths.append(path)
+
+    stego = tmp_path / "stego.mkv"
+    pack(cover_path, secret_paths, stego, method="lfvsn", device="cpu", weights_path=weights)
+    assert stego.exists()
+
+    result = extract(stego, method="lfvsn", device="cpu", weights_path=weights, num_video=2)
+    assert [s.filename for s in result.secrets] == [
+        "recovered_secret_1.mp4",
+        "recovered_secret_2.mp4",
+    ]
+    assert result.secret.filename == "recovered_secrets.zip"
+    for s in result.secrets:
+        recovered = tmp_path / s.filename
+        recovered.write_bytes(s.data)
+        assert video.probe(recovered).frames == 6  # покрывает весь контейнер
 
 
 @pytest.fixture(scope="module")

@@ -20,6 +20,11 @@
   Изображение встраивается один раз в дополнительный кадр без потерь, основное видео остаётся
   сжатым; рекомендуемый выход — `.mp4`, извлечённый секрет — PNG. Это устраняет повторное
   встраивание одной фотографии во все кадры. Для секретного видео сохраняется прежний режим.
+  **Несколько видео сразу**: LF-VSN умеет прятать до 7 роликов в один контейнер — передайте
+  список секретов (в CLI — несколько путей, в UI — несколько файлов). Число роликов задаёт
+  `num_video`; при извлечении его нужно указать явно (селектор в UI, `--num-video` в CLI),
+  и использовать веса `lfvsn_{N}video.pth`. Найденные файлы приходят списком
+  (`result.secrets`) и zip-архивом (`result.secret`).
 - **`steganogan`** — [SteganoGAN](https://github.com/DAI-Lab/SteganoGAN) (MIT 2019): GAN-сеть
   прячет **произвольные байты внутрь изображения**. Восстановление **приблизительное**
   (не байт-в-байт). Поддерживает архитектуры `dense` / `basic` / `residual` (параметр
@@ -114,6 +119,11 @@ uv run stego extract out.mp4 -o ./recovered
 # LF-VSN (нейросеть): секрет — видео/изображение, --device auto|cpu|cuda
 uv run stego --method lfvsn --device cpu pack cover.mkv secret.mkv -o stego.mkv
 uv run stego --method lfvsn --device cuda extract stego.mkv -o ./recovered
+
+# LF-VSN: несколько видео в одном контейнере (нужны веса lfvsn_2video.pth)
+uv run stego --method lfvsn --device cuda pack cover.mkv secret1.mkv secret2.mkv -o stego.mkv
+uv run stego --method lfvsn --device cuda --num-video 2 extract stego.mkv -o ./recovered
+# → ./recovered/recovered_secrets.zip + recovered_secret_1.mp4, recovered_secret_2.mp4
 
 # SteganoGAN (нейросеть): секрет — произвольные байты, контейнер — изображение
 uv run stego --method steganogan --device cuda pack cover.png secret.txt -o stego.png

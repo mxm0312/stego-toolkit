@@ -186,6 +186,63 @@ def write_stego_container(
         result.replace(output)
 
 
+class FrameWriter:
+    """Инкрементальная запись кадров: открыл контейнер → пишешь по кадру → закрыл.
+
+    Нужна, когда потоков кадров несколько (напр. LF-VSN восстанавливает num_video роликов
+    одновременно и их надо писать параллельно, не накапливая кадры в памяти).
+    `lossless=True` — кодеки из `_ENCODERS` (bit-exact по RGB), `False` — обычный
+    просматриваемый H.264 yuv420p (как `write_viewable`).
+    """
+
+    def __init__(self, output: str | Path, fps: Fraction, *, lossless: bool = True):
+        import av
+
+        self._output = Path(output)
+        if lossless:
+            suffix = self._output.suffix.lower()
+            if suffix not in _ENCODERS:
+                raise ContainerError(
+                    f"lossless-запись не поддерживает '{suffix}', доступны: {sorted(_ENCODERS)}"
+                )
+            codec, pix_fmt, options = _ENCODERS[suffix]
+        else:
+            codec, pix_fmt, options = "libx264", "yuv420p", {"crf": "18"}
+        self._container = av.open(str(self._output), mode="w")
+        self._stream = self._container.add_stream(codec, rate=fps)
+        self._stream.width, self._stream.height = 0, 0  # выставляются первым кадром
+        self._stream.pix_fmt = pix_fmt
+        self._stream.options = options
+        self._lossless = lossless
+        self._closed = False
+        self._av = av
+
+    def write(self, frame: np.ndarray) -> None:
+        if self._stream.width == 0:
+            h, w, _ = frame.shape
+            self._stream.width, self._stream.height = w, h
+        for pkt in self._stream.encode(self._av.VideoFrame.from_ndarray(frame, format="rgb24")):
+            self._container.mux(pkt)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        for pkt in self._stream.encode():
+            self._container.mux(pkt)
+        self._container.close()
+
+    def __enter__(self) -> "FrameWriter":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+def open_writer(output: str | Path, fps: Fraction, *, lossless: bool = True) -> FrameWriter:
+    return FrameWriter(output, fps, lossless=lossless)
+
+
 def write_viewable(output: str | Path, frames, fps: Fraction, crf: str = "18") -> None:
     """Обычный H.264 (yuv420p) — открывается в QuickTime/Preview/браузере.
 
@@ -213,27 +270,11 @@ def write_viewable(output: str | Path, frames, fps: Fraction, crf: str = "18") -
 
 def write_lossless(output: str | Path, frames, fps: Fraction) -> None:
     """Пишет массив или итератор кадров, удерживая в памяти только текущий кадр."""
-    import av
-
-    suffix = Path(output).suffix.lower()
-    if suffix not in _ENCODERS:
-        raise ContainerError(
-            f"lossless-запись не поддерживает '{suffix}', доступны: {sorted(_ENCODERS)}"
-        )
-    codec, pix_fmt, options = _ENCODERS[suffix]
-
     frames = iter(frames)
     first = next(frames, None)
     if first is None:
         raise ContainerError("нет видеокадров")
-    h, w, _ = first.shape
-    with av.open(str(output), mode="w") as c:
-        stream = c.add_stream(codec, rate=fps)
-        stream.width, stream.height = w, h
-        stream.pix_fmt = pix_fmt
-        stream.options = options
-        for f in chain((first,), frames):
-            for pkt in stream.encode(av.VideoFrame.from_ndarray(f, format="rgb24")):
-                c.mux(pkt)
-        for pkt in stream.encode():
-            c.mux(pkt)
+    with FrameWriter(output, fps, lossless=True) as writer:
+        writer.write(first)
+        for frame in frames:
+            writer.write(frame)
