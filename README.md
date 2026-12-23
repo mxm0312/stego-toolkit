@@ -77,6 +77,19 @@ make test           # прогон тестов
 make lint           # ruff check + format
 ```
 
+На Windows с установленным `uv` можно запустить те же команды напрямую из PowerShell.
+Для LSB и веб-интерфейса:
+
+```powershell
+uv sync --locked --extra ui --extra dev
+uv run pytest
+uv run streamlit run stego/ui/app.py
+```
+
+Для LF-VSN и SteganoGAN добавьте `--extra lfvsn --extra steganogan` к `uv sync`
+и скачайте веса. Для записи видео со скрытой дорожкой установите FFmpeg с
+`libx264`, добавьте его в `PATH` и проверьте командой `ffmpeg -version`.
+
 ## Публичный API
 
 Класс-фасад, инициализируется движком (по имени из реестра или объектом):
@@ -137,6 +150,8 @@ uv run streamlit run stego/ui/app.py
 ```
 
 ## Docker
+
+Для Windows используйте [инструкцию для Docker Desktop и PowerShell](DOCKER.md#windows-powershell).
 
 Два образа, оба запускают веб-интерфейс без аргументов и CLI с аргументами:
 

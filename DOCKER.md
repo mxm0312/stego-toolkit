@@ -1,8 +1,50 @@
 # Запуск Docker: интерфейс и CLI
 
-Команды выполняются из корня проекта в Bash. На компьютере должен быть запущен Docker.
+Команды выполняются из корня проекта. На компьютере должен быть запущен Docker.
 
-## Быстрый старт (4 шага)
+## Windows (PowerShell)
+
+Запустите Docker Desktop с движком WSL 2 в режиме Linux-контейнеров. Команда
+`docker info --format '{{.OSType}}'` должна вывести `linux`.
+
+Для LSB соберите лёгкий образ и откройте <http://localhost:8501>:
+
+```powershell
+docker build -t stego:light .
+docker run --rm -p 127.0.0.1:8501:8501 stego:light
+```
+
+Для проверки CLI положите видео `cover.mp4` в корень проекта. Откройте второй
+терминал PowerShell в той же папке или остановите интерфейс через Ctrl+C.
+
+```powershell
+$project = (Get-Location).Path
+$dataMount = "type=bind,source=$project,target=/data"
+Set-Content -Path secret.txt -Value "LSB test"
+docker run --rm --mount $dataMount stego:light stego --browser-mp4 capacity /data/cover.mp4
+docker run --rm --mount $dataMount stego:light stego --browser-mp4 pack /data/cover.mp4 /data/secret.txt -o /data/stego.mp4
+docker run --rm --mount $dataMount stego:light stego extract /data/stego.mp4 -o /data/recovered
+(Get-FileHash secret.txt).Hash -eq (Get-FileHash recovered/secret.txt).Hash
+```
+
+При совпадении файлов PowerShell выведет `True`.
+
+Для LF-VSN и SteganoGAN скачайте [веса](#подключение-весов) и запустите
+тяжёлый образ на CPU. Интерфейс будет доступен на <http://localhost:8502>.
+
+```powershell
+docker build -f Dockerfile.cuda -t stego:heavy .
+$project = (Get-Location).Path
+$lfvsnMount = "type=bind,source=$project/stego/engines/lfvsn/weights,target=/weights/lfvsn,readonly"
+$ganMount = "type=bind,source=$project/stego/engines/steganogan/weights,target=/weights/steganogan,readonly"
+docker run --rm -p 127.0.0.1:8502:8501 -e LFVSN_WEIGHTS=/weights/lfvsn -e STEGANOGAN_WEIGHTS=/weights/steganogan --mount $lfvsnMount --mount $ganMount stego:heavy
+```
+
+Для запуска на NVIDIA GPU нужен драйвер Windows с поддержкой CUDA в WSL 2.
+Добавьте `--gpus all` после `docker run --rm`. Во всех командах PowerShell
+пути вида `/data/cover.mp4` и `/weights/lfvsn` относятся к контейнеру.
+
+## Быстрый старт в Bash (4 шага)
 
 1. **Собрать образ** — один раз:
 
@@ -91,19 +133,19 @@ docker run --rm --gpus all -p 127.0.0.1:8502:8501 \
 
 ### LSB: любой файл в видео
 
-Пример с готовым видео из репозитория: проверка ёмкости, упаковка видео в видео и извлечение.
+Положите `cover.mp4` и небольшой `secret.txt` в корень проекта.
 
 ```bash
 docker run --rm -v "$PWD:/data" stego:light \
-  stego --browser-mp4 capacity /data/examples/secret.mp4
+  stego --browser-mp4 capacity /data/cover.mp4
 
 docker run --rm -v "$PWD:/data" stego:light \
-  stego --browser-mp4 pack /data/examples/secret.mp4 /data/examples/secret.mp4 -o /data/stego.mp4
+  stego --browser-mp4 pack /data/cover.mp4 /data/secret.txt -o /data/stego.mp4
 
 docker run --rm -v "$PWD:/data" stego:light \
   stego extract /data/stego.mp4 -o /data/recovered
 
-cmp examples/secret.mp4 recovered/secret.mp4
+cmp secret.txt recovered/secret.txt
 ```
 
 `cmp` ничего не выводит, если файлы совпали. `stego.mp4` предназначен для просмотра в браузере.
